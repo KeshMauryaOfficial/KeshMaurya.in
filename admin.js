@@ -1,0 +1,17 @@
+import {connect} from './cms-client.js';
+const $=id=>document.getElementById(id), login=$('login'),editor=$('editor'),studio=$('studio'),logout=$('logout');
+let db,id=null, busy=false;
+const msg=t=>$('message').textContent=t;
+function reset(){id=null;editor.reset();$('delete').hidden=true;preview();}
+function preview(){$('preview-title').textContent=editor.elements.title.value;$('preview-body').textContent=editor.elements.body.value;}
+editor.addEventListener('input',preview);
+function lock(v){busy=v;for(const el of document.querySelectorAll('button'))el.disabled=v;}
+async function task(fn){if(busy)return;lock(true);try{await fn();}catch(e){msg(e.message||'Request failed.');}finally{lock(false);}}
+async function refresh(){const {data,error}=await db.from('articles').select('*').order('updated_at',{ascending:false});if(error)throw error;$('list').replaceChildren();for(const a of data){const b=document.createElement('button');b.type='button';b.className='article-row';b.textContent=a.title+' · '+a.status;b.addEventListener('click',()=>{if(busy)return;id=a.id;for(const k of ['title','slug','category','excerpt','body'])editor.elements[k].value=a[k];$('delete').hidden=false;preview();});$('list').append(b);}}
+async function session(){studio.hidden=true;login.hidden=true;logout.hidden=true;reset();$('list').replaceChildren();const {data,error}=await db.auth.getUser();if(error||!data.user){login.hidden=false;msg('Sign in with an authorized account.');return;}logout.hidden=false;const check=await db.from('cms_admins').select('user_id').eq('user_id',data.user.id).maybeSingle();if(check.error)throw check.error;if(!check.data){msg('Access denied: administrator role required.');return;}await refresh();studio.hidden=false;msg('Administrator signed in.');}
+login.addEventListener('submit',e=>{e.preventDefault();task(async()=>{const d=new FormData(login);const {error}=await db.auth.signInWithPassword({email:d.get('email'),password:d.get('password')});login.reset();if(error)throw error;await session();});});
+logout.addEventListener('click',()=>task(async()=>{const {error}=await db.auth.signOut();if(error)throw error;await session();}));
+$('new').addEventListener('click',reset);
+editor.addEventListener('submit',e=>{e.preventDefault();const status=e.submitter?.value||'draft';task(async()=>{if(status==='published'&&!confirm('Publish this article publicly?'))return;const values=Object.fromEntries(new FormData(editor));values.status=status;const query=id?db.from('articles').update(values).eq('id',id):db.from('articles').insert(values);const {data,error}=await query.select('id').single();if(error)throw error;id=data.id;$('delete').hidden=false;await refresh();msg(status==='published'?'Article published.':'Draft saved (not public).');});});
+$('delete').addEventListener('click',()=>task(async()=>{if(!id||!confirm('Permanently delete this article?'))return;const {error}=await db.from('articles').delete().eq('id',id).select('id').single();if(error)throw error;reset();await refresh();msg('Article deleted.');}));
+task(async()=>{db=await connect();await session();db.auth.onAuthStateChange((event)=>{if(event==='SIGNED_OUT'){studio.hidden=true;login.hidden=false;logout.hidden=true;reset();$('list').replaceChildren();}});});
